@@ -485,7 +485,11 @@
   }
   function nextSlide() {
     if (!keys.length || body.classList.contains("nightclock")) return;
-    if (pos >= keys.length) { shuffle(keys); pos = 0; }
+    if (pos >= keys.length) {
+      var lastKey = keys[keys.length - 1];
+      shuffle(keys); pos = 0;
+      if (keys.length > 1 && keys[0] === lastKey) { keys.push(keys.shift()); } // never show the same photo twice in a row
+    }
     getPhoto(keys[pos++]).then(function (blob) {
       if (!blob) return;
       var next = 1 - layer, el = $("s" + next), url = URL.createObjectURL(blob), pre = new Image();
