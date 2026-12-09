@@ -1,6 +1,6 @@
 // Caches the app shell so the display still opens if Wi-Fi drops.
-const CACHE = "kitchen-v3";
-const FILES = ["./", "index.html", "manifest.webmanifest", "icon-180.png", "icon-512.png"];
+const CACHE = "kitchen-v4";
+const FILES = ["./", "index.html", "app.js", "data.js", "manifest.webmanifest", "icon-180.png", "icon-512.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

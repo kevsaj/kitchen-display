@@ -1,0 +1,580 @@
+/* Kitchen Display — main app logic */
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var body = document.body;
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function pad(n) { return ("0" + n).slice(-2); }
+  function lsGet(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+
+  /* ================= Settings ================= */
+  var DEFAULTS = {
+    lat: 43.589, lon: -79.644, place: "Mississauga, Ontario",
+    idle: 60, interval: 15, clock24: 0, units: "c", anim: 1, showVerse: 1, showFeast: 1,
+    nightMode: "clock", nightStart: 22, nightEnd: 6,
+    binDay: -1, binRef: "", binGarbage: 2, binRecycle: "1", binGreen: 1,
+    birthdays: "", apiUrl: "", apiKey: ""
+  };
+  var S = Object.assign({}, DEFAULTS, lsGet("kitchenSettings", {}));
+  if (S.nightDim === 0 && !lsGet("kdMigrated", 0)) { S.nightMode = "off"; lsSet("kdMigrated", 1); }
+  function save() { lsSet("kitchenSettings", S); }
+
+  /* ================= Date helpers ================= */
+  var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  function fmtTime(d, amSmall) {
+    var h = d.getHours(), m = pad(d.getMinutes());
+    if (+S.clock24) return pad(h) + ":" + m;
+    var ap = h < 12 ? "AM" : "PM"; h = h % 12 || 12;
+    return h + ":" + m + (amSmall === true ? "<small>" + ap + "</small>" : amSmall === "plain" ? " " + ap : "");
+  }
+  function dayStart(d) { var x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
+  function addDays(d, n) { var x = new Date(d); x.setDate(x.getDate() + n); return x; }
+  function sameDay(a, b) { return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate(); }
+  function mmdd(d) { return pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
+  function dayLabel(d) {
+    var t = dayStart(new Date());
+    if (sameDay(d, t)) return "Today";
+    if (sameDay(d, addDays(t, 1))) return "Tomorrow";
+    return DAYS[d.getDay()] + ", " + MONTHS[d.getMonth()].slice(0, 3) + " " + d.getDate();
+  }
+  function parseLocalDate(s) { var p = String(s).split("-"); return new Date(+p[0], +p[1] - 1, +p[2]); }
+
+  /* ================= Verse & feast ================= */
+  function easter(y) { // Anonymous Gregorian algorithm
+    var a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25),
+        g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4,
+        l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451),
+        month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+    return new Date(y, month - 1, day);
+  }
+  function feastFor(d) {
+    var D = window.KD_DATA, diff = Math.round((dayStart(d) - easter(d.getFullYear())) / 864e5);
+    return D.movable[String(diff)] || D.saints[mmdd(d)] || "";
+  }
+  function verseFor(d) {
+    var V = window.KD_DATA.verses, doy = Math.round((dayStart(d) - new Date(d.getFullYear(), 0, 1)) / 864e5);
+    return V[(doy + d.getFullYear()) % V.length];
+  }
+  function renderDaily() {
+    var d = new Date(), f = feastFor(d), v = verseFor(d);
+    $("feast").textContent = +S.showFeast && f ? "✝ " + f : "";
+    $("saverVerse").innerHTML = +S.showVerse ? "“" + esc(v[0]) + "”<b>" + esc(v[1]) + "</b>" : "";
+    $("calVerse").innerHTML = "“" + esc(v[0]) + "”<b>" + esc(v[1]) + " (WEB)</b>";
+    $("calFeast").innerHTML = f ? '<div class="feastcard">✝ Today: ' + esc(f) + "</div>" : "";
+  }
+
+  /* ================= Clock, night & time-of-day ================= */
+  var lastDay = "", W = null;
+  function isNight(h) { var s = +S.nightStart, e = +S.nightEnd; return h >= s || h < e; }
+  function phase(now) {
+    if (W && W.daily && W.daily.sunrise) {
+      var rise = new Date(W.daily.sunrise[0]), set = new Date(W.daily.sunset[0]), t = now.getTime(), q = 45 * 6e4;
+      if (sameDay(rise, now)) {
+        if (Math.abs(t - rise) <= q) return "dawn";
+        if (Math.abs(t - set) <= q) return "dusk";
+        return t > rise && t < set ? "day" : "night";
+      }
+    }
+    var h = now.getHours();
+    return h >= 7 && h < 17 ? "day" : h >= 17 && h < 19 ? "dusk" : h >= 5 && h < 7 ? "dawn" : "night";
+  }
+  function tick() {
+    var d = new Date();
+    $("time").innerHTML = fmtTime(d, true);
+    $("saverTime").textContent = fmtTime(d);
+    $("ncTime").textContent = fmtTime(d);
+    $("date").textContent = DAYS[d.getDay()] + ", " + MONTHS[d.getMonth()] + " " + d.getDate();
+    var night = isNight(d.getHours());
+    body.classList.toggle("night", night);
+    body.classList.toggle("dimmed", S.nightMode === "dim");
+    var nc = night && S.nightMode === "clock";
+    if (nc !== body.classList.contains("nightclock")) { body.classList.toggle("nightclock", nc); FX.refresh(); }
+    body.setAttribute("data-phase", phase(d));
+    var key = d.toDateString();
+    if (key !== lastDay) { lastDay = key; renderDaily(); }
+    timersTick();
+    if (d.getSeconds() === 0) renderChips();
+  }
+
+  /* ================= Weather ================= */
+  var WMO = {
+    0: ["Clear", "☀️", "🌙"], 1: ["Mostly clear", "🌤️", "🌙"], 2: ["Partly cloudy", "⛅", "☁️"], 3: ["Cloudy", "☁️", "☁️"],
+    45: ["Fog", "🌫️"], 48: ["Freezing fog", "🌫️"], 51: ["Light drizzle", "🌦️"], 53: ["Drizzle", "🌦️"], 55: ["Heavy drizzle", "🌧️"],
+    56: ["Freezing drizzle", "🌧️"], 57: ["Freezing drizzle", "🌧️"], 61: ["Light rain", "🌦️"], 63: ["Rain", "🌧️"], 65: ["Heavy rain", "🌧️"],
+    66: ["Freezing rain", "🌧️"], 67: ["Freezing rain", "🌧️"], 71: ["Light snow", "🌨️"], 73: ["Snow", "🌨️"], 75: ["Heavy snow", "❄️"],
+    77: ["Snow grains", "🌨️"], 80: ["Showers", "🌦️"], 81: ["Showers", "🌧️"], 82: ["Heavy showers", "⛈️"],
+    85: ["Snow showers", "🌨️"], 86: ["Snow showers", "❄️"], 95: ["Thunderstorm", "⛈️"], 96: ["Thunderstorm, hail", "⛈️"], 99: ["Thunderstorm, hail", "⛈️"]
+  };
+  function wx(code, isDay) { var w = WMO[code] || ["—", "🌡️"]; return { desc: w[0], icon: (isDay === 0 && w[2]) ? w[2] : w[1] }; }
+  function deg(v) { return Math.round(v) + "°"; }
+  function toC(v) { return S.units === "f" ? (v - 32) * 5 / 9 : v; }
+
+  function loadWeather() {
+    var unit = S.units === "f" ? "&temperature_unit=fahrenheit&wind_speed_unit=mph" : "";
+    var url = "https://api.open-meteo.com/v1/forecast?latitude=" + S.lat + "&longitude=" + S.lon +
+      "&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,relative_humidity_2m" +
+      "&hourly=temperature_2m,weather_code,precipitation_probability,is_day" +
+      "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,snowfall_sum,uv_index_max,wind_gusts_10m_max" +
+      "&timezone=auto&forecast_days=4" + unit;
+    fetch(url).then(function (r) { return r.json(); }).then(function (d) { W = d; renderWeather(); renderChips(); })
+      .catch(function () { $("nowMeta").textContent = "Weather unavailable, retrying soon"; });
+  }
+  function nextHourIndex() {
+    var H = W.hourly, nowISO = W.current.time.slice(0, 13);
+    for (var i = 0; i < H.time.length; i++) if (H.time[i].slice(0, 13) > nowISO) return i;
+    return 0;
+  }
+  function renderWeather() {
+    var c = W.current, now = wx(c.weather_code, c.is_day), wu = S.units === "f" ? " mph" : " km/h";
+    $("nowIcon").textContent = now.icon;
+    $("nowTemp").textContent = deg(c.temperature_2m);
+    $("nowDesc").textContent = now.desc;
+    $("feels").textContent = "Feels like " + deg(c.apparent_temperature);
+    $("nowMeta").textContent = "Wind " + Math.round(c.wind_speed_10m) + wu + "  ·  Humidity " + c.relative_humidity_2m + "%";
+    var D = W.daily;
+    if (D.sunrise) $("sun").textContent = "🌅 " + fmtTime(new Date(D.sunrise[0]), "plain") + "   🌇 " + fmtTime(new Date(D.sunset[0]), "plain");
+    $("saverWx").textContent = now.icon + " " + deg(c.temperature_2m) + " · feels " + deg(c.apparent_temperature);
+    $("ncWx").textContent = deg(c.temperature_2m) + " · feels " + deg(c.apparent_temperature);
+
+    var H = W.hourly, start = nextHourIndex(), hh = "";
+    for (var j = start; j < start + 6 && j < H.time.length; j++) {
+      var hr = +H.time[j].slice(11, 13), w = wx(H.weather_code[j], H.is_day[j]), p = H.precipitation_probability[j];
+      var label = +S.clock24 ? pad(hr) + ":00" : ((hr % 12) || 12) + (hr < 12 ? " AM" : " PM");
+      hh += '<div class="h"><div class="t">' + label + '</div><div class="i">' + w.icon + '</div><div class="v">' + deg(H.temperature_2m[j]) +
+        '</div><div class="p">' + (p >= 20 ? "💧" + p + "%" : "") + "</div></div>";
+    }
+    $("hourly").innerHTML = hh;
+    var dd = "";
+    for (var k = 0; k < D.time.length; k++) {
+      var day = parseLocalDate(D.time[k]), pk = D.precipitation_probability_max[k];
+      dd += '<div class="d"><span class="n">' + (k === 0 ? "Today" : DAYS[day.getDay()].slice(0, 3)) + '</span><span class="i">' +
+        wx(D.weather_code[k], 1).icon + '</span><span class="p">' + (pk >= 20 ? pk + "%" : "") + '</span><span class="r">' +
+        deg(D.temperature_2m_max[k]) + " <span>/ " + deg(D.temperature_2m_min[k]) + "</span></span></div>";
+    }
+    $("daily").innerHTML = dd;
+    FX.set(c.weather_code);
+    tick();
+  }
+  function weatherChips() {
+    if (!W) return [];
+    var out = [], H = W.hourly, D = W.daily, c = W.current, s = nextHourIndex();
+    var codes = [c.weather_code], maxP = 0;
+    for (var i = s; i < s + 12 && i < H.time.length; i++) { codes.push(H.weather_code[i]); maxP = Math.max(maxP, H.precipitation_probability[i] || 0); }
+    function any(list) { return codes.some(function (x) { return list.indexOf(x) >= 0; }); }
+    if (any([56, 57, 66, 67])) out.push({ p: 1, cls: "bad", e: "⚠️", t: "Freezing rain expected — icy roads and sidewalks" });
+    if (any([95, 96, 99])) out.push({ p: 2, cls: "warn", e: "⛈️", t: "Thunderstorms possible later" });
+    var snow = D.snowfall_sum ? D.snowfall_sum[0] : 0;
+    if (snow >= 10) out.push({ p: 1, cls: "bad", e: "❄️", t: "Heavy snow today — about " + Math.round(snow) + " cm" });
+    else if (snow >= 2) out.push({ p: 3, cls: "warn", e: "🌨️", t: "Snow today — about " + Math.round(snow) + " cm" });
+    if (maxP >= 50 && any([51, 53, 55, 61, 63, 65, 80, 81, 82]) && !any([56, 57, 66, 67]))
+      out.push({ p: 3, cls: "info", e: "☔", t: "Bring an umbrella — " + maxP + "% chance of rain" });
+    var feels = toC(c.apparent_temperature);
+    if (feels <= -20) out.push({ p: 1, cls: "bad", e: "🥶", t: "Extreme cold — feels like " + deg(c.apparent_temperature) + ". Cover skin" });
+    else if (feels <= -10) out.push({ p: 3, cls: "warn", e: "🧣", t: "Bundle up — feels like " + deg(c.apparent_temperature) });
+    else if (feels >= 32) out.push({ p: 3, cls: "warn", e: "🥵", t: "Very hot — drink plenty of water" });
+    var gust = D.wind_gusts_10m_max ? D.wind_gusts_10m_max[0] * (S.units === "f" ? 1.609 : 1) : 0;
+    if (gust >= 60) out.push({ p: 3, cls: "warn", e: "💨", t: "Strong wind gusts today, up to " + Math.round(D.wind_gusts_10m_max[0]) + (S.units === "f" ? " mph" : " km/h") });
+    if (D.uv_index_max && D.uv_index_max[0] >= 7) out.push({ p: 5, cls: "info", e: "🧴", t: "High UV today — wear sunscreen" });
+    return out;
+  }
+
+  /* ================= Garbage day ================= */
+  function binChip() {
+    if (+S.binDay < 0 || !S.binRef) return null;
+    var now = new Date(), today = dayStart(now), target = null, when = "";
+    if (today.getDay() === +S.binDay && now.getHours() < 12) { target = today; when = "Today"; }
+    else if (addDays(today, 1).getDay() === +S.binDay && now.getHours() >= 16) { target = addDays(today, 1); when = "Tonight"; }
+    if (!target) return null;
+    var weeks = Math.round((target - dayStart(parseLocalDate(S.binRef))) / (7 * 864e5)), even = ((weeks % 2) + 2) % 2 === 0;
+    var items = [];
+    if (+S.binGarbage === 1 || even) items.push("Garbage");
+    if (S.binRecycle === "1" || (S.binRecycle === "same" && even) || (S.binRecycle === "alt" && !even)) items.push("Recycling");
+    if (+S.binGreen === 1) items.push("Green bin");
+    if (!items.length) return null;
+    var list = items.length > 1 ? items.slice(0, -1).join(", ") + " & " + items[items.length - 1] : items[0];
+    return { p: 2, cls: "info", e: "🗑️", t: when === "Tonight" ? "Tonight: put out " + list : "Pickup today: " + list };
+  }
+
+  /* ================= Birthdays & calendar events ================= */
+  function birthdaysOn(d) {
+    var key = mmdd(d), out = [];
+    String(S.birthdays || "").split(/\n/).forEach(function (line) {
+      var m = line.trim().match(/^(\d{1,2})[-\/](\d{1,2})\s+(.+)$/);
+      if (m && pad(+m[1]) + "-" + pad(+m[2]) === key) out.push(m[3]);
+    });
+    return out;
+  }
+  var EVENTS = lsGet("kdEvents", []), ITEMS = lsGet("kdItems", []);
+  function eventsOn(d) {
+    return EVENTS.filter(function (e) {
+      var s = new Date(e.start), en = new Date(e.end);
+      if (e.allDay) { var ds = dayStart(d); return s <= ds && en > ds; }
+      return sameDay(s, d);
+    });
+  }
+  function eventChips() {
+    var out = [], t = new Date(), tm = addDays(t, 1);
+    birthdaysOn(t).forEach(function (n) { out.push({ p: 2, cls: "fun", e: "🎂", t: "Today: " + n }); });
+    birthdaysOn(tm).forEach(function (n) { out.push({ p: 4, cls: "fun", e: "🎁", t: "Tomorrow: " + n }); });
+    var ev = eventsOn(t).filter(function (e) { return e.allDay || new Date(e.end) > t; });
+    if (ev.length) {
+      var e0 = ev[0], when = e0.allDay ? "" : " at " + fmtTime(new Date(e0.start), "plain");
+      out.push({ p: 4, cls: "", e: "📅", t: "Today: " + e0.title + when + (ev.length > 1 ? "  (+" + (ev.length - 1) + " more)" : "") });
+    }
+    return out;
+  }
+  function renderCalendar() {
+    var html = "", t = dayStart(new Date());
+    for (var i = 0; i < 14; i++) {
+      var d = addDays(t, i), rows = "";
+      birthdaysOn(d).forEach(function (n) { rows += '<div class="ev"><span class="when">🎂</span><span>' + esc(n) + "</span></div>"; });
+      eventsOn(d).forEach(function (e) {
+        rows += '<div class="ev"><span class="when">' + (e.allDay ? "All day" : fmtTime(new Date(e.start), "plain")) + "</span><span>" + esc(e.title) + "</span></div>";
+      });
+      if (rows) html += '<div class="day"><h3>' + dayLabel(d) + "</h3>" + rows + "</div>";
+    }
+    if (!html) html = '<p class="note">Nothing coming up in the next two weeks.</p>';
+    if (!S.apiUrl) html += '<p class="note">To show the family Google Calendar here, finish the setup in SETUP.md (Settings › Calendar &amp; groceries).</p>';
+    $("calList").innerHTML = html;
+    var n = eventsOn(new Date()).length + birthdaysOn(new Date()).length;
+    $("bCalendar").textContent = n ? n : "";
+  }
+
+  /* ================= Google Apps Script backend ================= */
+  function api(action, extra) {
+    if (!S.apiUrl || !S.apiKey) return Promise.reject(new Error("not set up"));
+    var q = "?key=" + encodeURIComponent(S.apiKey) + "&action=" + action + (extra || "") + "&_=" + Date.now();
+    return fetch(S.apiUrl.trim() + q).then(function (r) { return r.json(); }).then(function (d) {
+      if (d.error) throw new Error(d.error);
+      if (d.events) { EVENTS = d.events; lsSet("kdEvents", EVENTS); renderCalendar(); }
+      if (d.items) { ITEMS = d.items; lsSet("kdItems", ITEMS); renderGroceries(); }
+      renderChips();
+      return d;
+    });
+  }
+  function syncAll() { api("all").catch(function () {}); }
+
+  /* ================= Groceries ================= */
+  function renderGroceries() {
+    var list = $("gList");
+    if (!S.apiUrl) { list.innerHTML = '<p class="note">The grocery list needs a one-time setup. See SETUP.md in the GitHub repo, then add the script URL in Settings.</p>'; $("bGroceries").textContent = ""; return; }
+    if (!ITEMS.length) list.innerHTML = '<p class="note">The list is empty.</p>';
+    else list.innerHTML = ITEMS.map(function (it, i) {
+      return '<div class="gitem' + (it.done ? " done" : "") + '" data-i="' + i + '"><span class="box">' + (it.done ? "✓" : "") + '</span><span class="txt">' + esc(it.item) + "</span></div>";
+    }).join("");
+    var open = ITEMS.filter(function (x) { return !x.done; }).length;
+    $("bGroceries").textContent = open ? open : "";
+  }
+  $("gList").addEventListener("click", function (e) {
+    var el = e.target.closest(".gitem"); if (!el) return;
+    var it = ITEMS[+el.getAttribute("data-i")]; if (!it) return;
+    it.done = !it.done; renderGroceries();
+    api("toggle", "&row=" + it.row + "&item=" + encodeURIComponent(it.item)).catch(function () { it.done = !it.done; renderGroceries(); });
+  });
+  function addItem() {
+    var v = $("gInput").value.trim(); if (!v) return;
+    $("gInput").value = ""; $("gInput").blur();
+    ITEMS.push({ item: v, done: false, row: 0 }); renderGroceries();
+    api("add", "&item=" + encodeURIComponent(v)).catch(function () { alert("Couldn't reach the grocery list. Check the Wi-Fi."); });
+  }
+  $("gAdd").addEventListener("click", addItem);
+  $("gInput").addEventListener("keydown", function (e) { if (e.key === "Enter") addItem(); });
+  $("gClear").addEventListener("click", function () {
+    if (!ITEMS.some(function (x) { return x.done; })) return;
+    if (confirm("Remove all ticked items?")) api("clear").catch(function () {});
+  });
+
+  /* ================= Chips (alerts row) ================= */
+  function renderChips() {
+    var list = [].concat(weatherChips(), eventChips());
+    var b = binChip(); if (b) list.push(b);
+    list.sort(function (a, c) { return a.p - c.p; });
+    $("chips").innerHTML = list.slice(0, 3).map(function (c) {
+      return '<div class="chip ' + c.cls + '"><span class="e">' + c.e + "</span><span>" + esc(c.t) + "</span></div>";
+    }).join("");
+  }
+
+  /* ================= Timers ================= */
+  var TIMERS = lsGet("kdTimers", []), audio = null, beeper = null;
+  function unlockAudio() {
+    try {
+      if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+      if (audio.state === "suspended") audio.resume();
+    } catch (e) {}
+  }
+  function beep() {
+    if (!audio) return;
+    [0, .3, .6].forEach(function (t) {
+      var o = audio.createOscillator(), g = audio.createGain(), at = audio.currentTime + t;
+      o.type = "square"; o.frequency.value = 880; o.connect(g); g.connect(audio.destination);
+      g.gain.setValueAtTime(.0001, at); g.gain.exponentialRampToValueAtTime(.35, at + .02); g.gain.exponentialRampToValueAtTime(.0001, at + .22);
+      o.start(at); o.stop(at + .25);
+    });
+  }
+  function fmtLeft(ms) {
+    var s = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+    return (h ? h + ":" + pad(m) : m) + ":" + pad(x);
+  }
+  function startTimer(min) {
+    unlockAudio();
+    TIMERS.push({ id: Date.now(), label: min >= 60 && min % 60 === 0 ? (min / 60) + " hr" : min + " min", end: Date.now() + min * 6e4 });
+    lsSet("kdTimers", TIMERS); timersTick();
+  }
+  function timersTick() {
+    var now = Date.now(), done = TIMERS.filter(function (t) { return t.end <= now; });
+    if (done.length) {
+      TIMERS = TIMERS.filter(function (t) { return t.end > now; }); lsSet("kdTimers", TIMERS);
+      ring(done.map(function (t) { return t.label; }).join(" + ") + " timer done");
+    }
+    $("timerList").innerHTML = TIMERS.map(function (t) {
+      return '<div class="tmr"><div><div class="tl">' + t.label + ' timer</div><div class="tv">' + fmtLeft(t.end - now) +
+        '</div></div><button data-cancel="' + t.id + '">Cancel</button></div>';
+    }).join("");
+    $("bTimers").textContent = TIMERS.length ? fmtLeft(Math.min.apply(null, TIMERS.map(function (t) { return t.end - now; }))) : "";
+    $("saverTimers").textContent = TIMERS.length ? "⏱ " + TIMERS.map(function (t) { return fmtLeft(t.end - now); }).join("  ·  ") : "";
+  }
+  function ring(text) {
+    $("alarmText").textContent = text; $("alarm").classList.add("open");
+    body.classList.remove("saver");
+    clearInterval(beeper); beep(); beeper = setInterval(beep, 1200);
+    setTimeout(stopAlarm, 5 * 60 * 1000); // give up after 5 minutes
+  }
+  function stopAlarm() { clearInterval(beeper); beeper = null; $("alarm").classList.remove("open"); wake(); }
+  $("alarm").addEventListener("click", stopAlarm);
+  $("timerList").addEventListener("click", function (e) {
+    var id = e.target.getAttribute("data-cancel"); if (!id) return;
+    TIMERS = TIMERS.filter(function (t) { return String(t.id) !== id; }); lsSet("kdTimers", TIMERS); timersTick();
+  });
+  [1, 3, 5, 10, 15, 20, 30, 45, 60].forEach(function (m) {
+    var b = document.createElement("button");
+    b.innerHTML = m + "<small>min</small>";
+    b.addEventListener("click", function () { startTimer(m); });
+    $("presets").appendChild(b);
+  });
+  var customMin = 25;
+  function showCustom() { $("customMin").textContent = customMin >= 60 ? Math.floor(customMin / 60) + " h " + (customMin % 60) + " m" : customMin + " min"; }
+  $("cMinus").addEventListener("click", function () { customMin = Math.max(1, customMin - (customMin > 10 ? 5 : 1)); showCustom(); });
+  $("cPlus").addEventListener("click", function () { customMin = Math.min(240, customMin + (customMin >= 10 ? 5 : 1)); showCustom(); });
+  $("cStart").addEventListener("click", function () { startTimer(customMin); });
+
+  /* ================= Weather animation ================= */
+  var FX = (function () {
+    var cv = $("fx"), ctx = cv.getContext("2d"), flash = $("flash");
+    var Wd = 0, Ht = 0, parts = [], kind = null, running = false, last = 0, nextFlash = 0;
+    var force = new URLSearchParams(location.search).get("fx");
+    function kindFor(code) {
+      if ([71, 73, 75, 77, 85, 86].indexOf(code) >= 0) return code === 75 || code === 86 ? "heavysnow" : "snow";
+      if ([95, 96, 99].indexOf(code) >= 0) return "storm";
+      if ([65, 67, 82].indexOf(code) >= 0) return "heavyrain";
+      if ([61, 63, 66, 80, 81].indexOf(code) >= 0) return "rain";
+      if ([51, 53, 55, 56, 57].indexOf(code) >= 0) return "drizzle";
+      return null;
+    }
+    var COUNT = { snow: 90, heavysnow: 170, drizzle: 70, rain: 130, heavyrain: 200, storm: 180 };
+    function resize() { Wd = cv.width = window.innerWidth; Ht = cv.height = window.innerHeight; }
+    function make(top) {
+      var z = Math.random();
+      return kind.indexOf("snow") >= 0
+        ? { x: Math.random() * Wd, y: top ? -10 : Math.random() * Ht, r: 1.5 + z * 3.5, vy: 25 + z * 55, sway: Math.random() * 6.28, a: .45 + z * .5 }
+        : { x: Math.random() * (Wd + 200) - 100, y: top ? -40 : Math.random() * Ht, len: 12 + z * 22, vy: (kind === "drizzle" ? 380 : 700) + z * 500, a: .18 + z * .35 };
+    }
+    function build() { parts = []; if (kind) for (var i = 0; i < COUNT[kind]; i++) parts.push(make(false)); }
+    function frame(t) {
+      if (!running) return;
+      var dt = Math.min(.05, (t - last) / 1000 || 0); last = t;
+      ctx.clearRect(0, 0, Wd, Ht);
+      var dimFx = body.classList.contains("saver") ? 1 : .6;
+      var wind = kind === "storm" || kind === "heavyrain" ? .28 : .15;
+      if (kind.indexOf("snow") >= 0) {
+        ctx.fillStyle = "#fff";
+        for (var i = 0; i < parts.length; i++) {
+          var p = parts[i]; p.y += p.vy * dt; p.sway += dt * .9; p.x += Math.sin(p.sway) * 18 * dt;
+          if (p.y > Ht + 10) parts[i] = make(true);
+          ctx.globalAlpha = p.a * dimFx; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.283); ctx.fill();
+        }
+      } else {
+        ctx.strokeStyle = "#cfe3ff"; ctx.lineWidth = kind === "drizzle" ? 1 : 1.4; ctx.lineCap = "round";
+        for (var j = 0; j < parts.length; j++) {
+          var q = parts[j]; q.y += q.vy * dt; q.x += q.vy * wind * dt;
+          if (q.y > Ht + 40) parts[j] = make(true);
+          ctx.globalAlpha = q.a * dimFx; ctx.beginPath(); ctx.moveTo(q.x, q.y); ctx.lineTo(q.x - q.len * wind, q.y - q.len); ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+      if (kind === "storm" && t > nextFlash) {
+        nextFlash = t + 6000 + Math.random() * 12000;
+        flash.style.transition = "none"; flash.style.opacity = ".55";
+        setTimeout(function () { flash.style.transition = "opacity .9s"; flash.style.opacity = "0"; }, 90);
+      }
+      requestAnimationFrame(frame);
+    }
+    function start() {
+      var on = kind && +S.anim === 1 && !document.hidden && !body.classList.contains("nightclock");
+      if (on && !running) { running = true; last = performance.now(); requestAnimationFrame(frame); }
+      if (!on) { running = false; ctx.clearRect(0, 0, Wd, Ht); }
+    }
+    window.addEventListener("resize", function () { resize(); build(); });
+    document.addEventListener("visibilitychange", start);
+    resize();
+    return { set: function (code) { var k = force || kindFor(code); if (k !== kind) { kind = k; build(); } start(); }, refresh: start };
+  })();
+  if (new URLSearchParams(location.search).get("fx")) FX.set(-1);
+
+  /* ================= Photos (IndexedDB on the iPad) ================= */
+  var dbp = new Promise(function (res, rej) {
+    var r = indexedDB.open("kitchen", 1);
+    r.onupgradeneeded = function () { r.result.createObjectStore("photos", { autoIncrement: true }); };
+    r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); };
+  });
+  function store(mode) { return dbp.then(function (db) { return db.transaction("photos", mode).objectStore("photos"); }); }
+  function req(r) { return new Promise(function (res, rej) { r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
+  function allKeys() { return store("readonly").then(function (s) { return req(s.getAllKeys()); }); }
+  function getPhoto(k) { return store("readonly").then(function (s) { return req(s.get(k)); }); }
+  function putPhoto(b) { return store("readwrite").then(function (s) { return req(s.add(b)); }); }
+  function clearPhotos() { return store("readwrite").then(function (s) { return req(s.clear()); }); }
+  function shrink(file) {
+    return new Promise(function (res, rej) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var sc = Math.min(1, 2048 / Math.max(img.naturalWidth, img.naturalHeight)), cv = document.createElement("canvas");
+        cv.width = Math.round(img.naturalWidth * sc); cv.height = Math.round(img.naturalHeight * sc);
+        cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height); URL.revokeObjectURL(url);
+        cv.toBlob(function (b) { b ? res(b) : rej(new Error("encode failed")); }, "image/jpeg", 0.85);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); rej(new Error("unreadable")); };
+      img.src = url;
+    });
+  }
+  var keys = [], pos = 0, layer = 0, slideTimer = null, urls = [null, null];
+  function shuffle(a) { for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
+  function refreshKeys() {
+    return allKeys().then(function (k) {
+      keys = shuffle(k); pos = 0;
+      $("photoStatus").textContent = k.length ? k.length + " photo" + (k.length === 1 ? "" : "s") + " saved on this iPad" : "No photos yet";
+      $("fallback").style.display = k.length ? "none" : "";
+      return k.length;
+    });
+  }
+  function nextSlide() {
+    if (!keys.length || body.classList.contains("nightclock")) return;
+    if (pos >= keys.length) { shuffle(keys); pos = 0; }
+    getPhoto(keys[pos++]).then(function (blob) {
+      if (!blob) return;
+      var next = 1 - layer, el = $("s" + next), url = URL.createObjectURL(blob), pre = new Image();
+      pre.onload = function () {
+        el.querySelector(".bg").style.backgroundImage = 'url("' + url + '")';
+        var fg = el.querySelector(".fg"); fg.style.backgroundImage = 'url("' + url + '")';
+        fg.style.animation = "none"; void fg.offsetWidth; fg.style.animation = "";
+        el.classList.add("show"); $("s" + layer).classList.remove("show");
+        var old = urls[next]; urls[next] = url;
+        setTimeout(function () { if (old) URL.revokeObjectURL(old); }, 2500);
+        layer = next;
+      };
+      pre.src = url;
+    });
+  }
+  function restartSlides() { clearInterval(slideTimer); nextSlide(); slideTimer = setInterval(nextSlide, S.interval * 1000); }
+  $("addPhotos").addEventListener("click", function () { $("file").click(); });
+  $("file").addEventListener("change", function () {
+    var files = Array.prototype.slice.call(this.files), done = 0, failed = 0, input = this, total = files.length, hadNone = !keys.length;
+    if (!total) return;
+    (function next() {
+      if (!files.length) {
+        input.value = "";
+        refreshKeys().then(function () { if (failed) $("photoStatus").textContent += " (" + failed + " couldn't be read)"; if (hadNone) restartSlides(); });
+        return;
+      }
+      $("photoStatus").textContent = "Adding " + (done + failed + 1) + " of " + total + "…";
+      shrink(files.shift()).then(putPhoto).then(function () { done++; }, function () { failed++; }).then(next);
+    })();
+  });
+  $("clearPhotos").addEventListener("click", function () {
+    if (!confirm("Remove all photos from this display?")) return;
+    clearPhotos().then(refreshKeys).then(function () { $("s0").classList.remove("show"); $("s1").classList.remove("show"); });
+  });
+
+  /* ================= Panels & idle ================= */
+  var panels = ["timers", "groceries", "calendar", "settings"];
+  function openPanel(id) {
+    panels.forEach(function (p) { $(p).classList.toggle("open", p === id); });
+    if (id === "groceries" || id === "calendar") syncAll();
+    if (id === "calendar") renderCalendar();
+    if (id === "settings") { $("placeInput").value = ""; $("placeStatus").textContent = "Current: " + S.place; }
+    wake();
+  }
+  function closePanels() { panels.forEach(function (p) { $(p).classList.remove("open"); }); }
+  Array.prototype.forEach.call(document.querySelectorAll("[data-open]"), function (b) {
+    b.addEventListener("click", function () { openPanel(b.getAttribute("data-open")); });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll(".close"), function (b) {
+    b.addEventListener("click", function () { closePanels(); renderChips(); wake(); });
+  });
+  $("gear").addEventListener("click", function () { openPanel("settings"); });
+
+  var idleTimer = null;
+  function wake() {
+    body.classList.remove("saver");
+    clearTimeout(idleTimer);
+    if (+S.idle > 0) idleTimer = setTimeout(sleep, S.idle * 1000);
+  }
+  function sleep() {
+    if ($("settings").classList.contains("open") || $("alarm").classList.contains("open") || document.activeElement === $("gInput")) return wake();
+    closePanels();
+    body.classList.add("saver");
+  }
+  document.addEventListener("touchstart", function (e) {
+    unlockAudio();
+    if (body.classList.contains("saver")) e.preventDefault(); // a tap only wakes it
+    wake();
+  }, { passive: false });
+  document.addEventListener("mousedown", wake);
+
+  /* ================= Settings bindings ================= */
+  ["idle", "interval", "clock24", "units", "anim", "showVerse", "showFeast", "nightMode", "nightStart", "nightEnd",
+   "binDay", "binRef", "binGarbage", "binRecycle", "binGreen", "birthdays", "apiUrl", "apiKey"].forEach(function (id) {
+    var el = $(id); el.value = String(S[id]);
+    var ev = el.tagName === "SELECT" || el.type === "date" ? "change" : "input";
+    el.addEventListener(ev, function () {
+      var v = el.value;
+      S[id] = (typeof DEFAULTS[id] === "number") ? +v : v; save();
+      if (id === "units" || id === "clock24") loadWeather();
+      if (id === "interval") restartSlides();
+      if (id === "anim") FX.refresh();
+      if (id === "showVerse" || id === "showFeast") renderDaily();
+      tick(); renderChips(); renderCalendar(); renderGroceries();
+    });
+  });
+  $("apiTest").addEventListener("click", function () {
+    $("apiStatus").textContent = "Connecting…";
+    api("all").then(function (d) {
+      $("apiStatus").textContent = "Connected ✓  " + (d.events ? d.events.length : 0) + " events, " + (d.items ? d.items.length : 0) + " grocery items";
+    }).catch(function (e) { $("apiStatus").textContent = "Couldn't connect: " + e.message; });
+  });
+  $("placeBtn").addEventListener("click", function () {
+    var q = $("placeInput").value.trim(); if (!q) return;
+    $("placeStatus").textContent = "Searching…";
+    fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&name=" + encodeURIComponent(q))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var p = d.results && d.results[0];
+        if (!p) { $("placeStatus").textContent = "Couldn't find that place"; return; }
+        S.lat = p.latitude; S.lon = p.longitude; S.place = p.name + (p.admin1 ? ", " + p.admin1 : ""); save();
+        $("placeStatus").textContent = "Set to " + S.place; loadWeather();
+      })
+      .catch(function () { $("placeStatus").textContent = "No connection"; });
+  });
+
+  /* ================= Start ================= */
+  tick(); setInterval(tick, 1000);
+  loadWeather(); setInterval(loadWeather, 15 * 60 * 1000);
+  renderCalendar(); renderGroceries(); renderChips();
+  syncAll(); setInterval(syncAll, 5 * 60 * 1000);
+  refreshKeys().then(restartSlides);
+  wake();
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { tick(); loadWeather(); syncAll(); wake(); } });
+  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(function () {});
+
+  window.KD = { S: S, openPanel: openPanel, startTimer: startTimer, ring: ring }; // handy for testing
+})();
