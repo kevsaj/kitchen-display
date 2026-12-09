@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kitchen">
+<meta name="theme-color" content="#000000">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Kitchen</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #fff;
+    font-family: -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif; }
+
+  /* ---------- Photo layers (shared by both modes) ---------- */
+  .slide { position: absolute; inset: 0; opacity: 0; transition: opacity 2s ease; overflow: hidden; }
+  .slide.show { opacity: 1; }
+  .slide .bg { position: absolute; inset: -40px; background-size: cover; background-position: center;
+    filter: blur(30px) brightness(.55); }
+  .slide .fg { position: absolute; inset: 0; background-size: contain; background-repeat: no-repeat;
+    background-position: center; transform: scale(1); }
+  .slide.show .fg { animation: kenburns 30s ease-in-out forwards; }
+  @keyframes kenburns { from { transform: scale(1) } to { transform: scale(1.08) } }
+  #fallback { position: absolute; inset: 0; background: radial-gradient(circle at 30% 20%, #2b4a6f, #0b1320 70%); }
+
+  /* ---------- Active (clock + weather) ---------- */
+  #active { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between;
+    padding: max(28px, env(safe-area-inset-top)) 40px 32px;
+    background: linear-gradient(180deg, rgba(0,0,0,.55), rgba(0,0,0,.35) 40%, rgba(0,0,0,.7));
+    -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
+    transition: opacity .6s ease; }
+  body.saver #active { opacity: 0; pointer-events: none; }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; flex-wrap: wrap; }
+  #time { font-size: clamp(64px, 10vw, 110px); font-weight: 300; line-height: .9; letter-spacing: -.02em;
+    font-variant-numeric: tabular-nums; }
+  #time small { font-size: .32em; font-weight: 400; margin-left: .15em; opacity: .75; letter-spacing: 0; }
+  #date { font-size: clamp(22px, 3vw, 30px); font-weight: 400; opacity: .9; margin-top: 10px; }
+  .now { text-align: right; }
+  .now .big { display: flex; align-items: center; justify-content: flex-end; gap: 16px; }
+  #nowIcon { font-size: 110px; line-height: 1; }
+  #nowTemp { font-size: clamp(110px, 15vw, 160px); font-weight: 300; line-height: 1; }
+  #nowDesc { font-size: 34px; font-weight: 500; margin-top: 4px; }
+  #feels { font-size: clamp(40px, 5.5vw, 56px); font-weight: 600; margin-top: 8px; color: #ffd27a; }
+  #nowMeta { font-size: 24px; opacity: .85; margin-top: 8px; }
+  #place { font-size: 17px; opacity: .55; margin-top: 4px; }
+
+  .bottom { display: grid; grid-template-columns: 1.4fr 1fr; gap: 18px; }
+  .card { background: rgba(255,255,255,.1); border-radius: 22px; padding: 16px 18px; }
+  .row { display: flex; justify-content: space-between; text-align: center; }
+  .row > div { flex: 1; }
+  .h .t { font-size: 19px; opacity: .8; }
+  .h .i { font-size: 38px; margin: 6px 0; }
+  .h .v { font-size: 28px; font-weight: 500; }
+  .h .p { font-size: 17px; color: #8cc8ff; height: 22px; margin-top: 2px; }
+  .d { display: flex; align-items: center; justify-content: space-between; font-size: 24px; padding: 4px 0; }
+  .d .n { width: 76px; opacity: .9; }
+  .d .i { font-size: 30px; width: 48px; text-align: center; }
+  .d .r { width: 130px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 500; }
+  .d .r span { opacity: .6; font-weight: 400; }
+  .d .p { width: 56px; text-align: right; font-size: 18px; color: #8cc8ff; }
+  @media (orientation: portrait) {
+    .bottom { grid-template-columns: 1fr; }
+    .now { text-align: left; } .now .big { justify-content: flex-start; }
+  }
+
+  /* ---------- Screensaver overlay ---------- */
+  #saverInfo { position: absolute; left: 32px; bottom: 26px; opacity: 0; transition: opacity 1s;
+    text-shadow: 0 2px 12px rgba(0,0,0,.7); pointer-events: none; }
+  body.saver #saverInfo { opacity: 1; }
+  #saverTime { font-size: 56px; font-weight: 300; line-height: 1; font-variant-numeric: tabular-nums; }
+  #saverWx { font-size: 34px; font-weight: 500; margin-top: 8px; }
+
+  /* ---------- Night dim ---------- */
+  #dim { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 3s; }
+  body.night #dim { opacity: .55; }
+
+  /* ---------- Settings ---------- */
+  #gear { position: absolute; top: max(14px, env(safe-area-inset-top)); right: 16px; width: 44px; height: 44px;
+    border: 0; border-radius: 22px; background: rgba(255,255,255,.12); color: #fff; font-size: 22px; opacity: .55; }
+  body.saver #gear { display: none; }
+  #settings { position: absolute; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: center; justify-content: center; }
+  #settings.open { display: flex; }
+  .panel { width: min(560px, 92vw); max-height: 90vh; overflow: auto; background: #1c1f24; border-radius: 22px; padding: 22px 24px;
+    -webkit-user-select: text; user-select: text; }
+  .panel h2 { margin: 0 0 14px; font-weight: 600; font-size: 22px; }
+  .panel h3 { margin: 18px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; opacity: .55; font-weight: 600; }
+  .panel label { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; font-size: 17px; gap: 12px; }
+  .panel input[type=text], .panel select { font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 10px;
+    border: 1px solid #3a3f47; background: #2a2e35; color: #fff; }
+  .panel input[type=text] { flex: 1; }
+  .btn { font: inherit; font-size: 16px; padding: 10px 16px; border-radius: 12px; border: 0; background: #0a84ff; color: #fff; }
+  .btn.gray { background: #3a3f47; } .btn.red { background: #5a2226; color: #ff8a8a; }
+  .btns { display: flex; gap: 10px; flex-wrap: wrap; }
+  #photoStatus, #placeStatus { font-size: 14px; opacity: .65; margin: 6px 0; min-height: 18px; }
+  .hint { font-size: 13px; opacity: .5; line-height: 1.45; margin-top: 16px; }
+  #file { display: none; }
+</style>
+</head>
+<body>
+  <div id="fallback"></div>
+  <div class="slide" id="s0"><div class="bg"></div><div class="fg"></div></div>
+  <div class="slide" id="s1"><div class="bg"></div><div class="fg"></div></div>
+
+  <section id="active">
+    <div class="top">
+      <div>
+        <div id="time">--:--</div>
+        <div id="date"></div>
+      </div>
+      <div class="now">
+        <div class="big"><span id="nowIcon"></span><span id="nowTemp">--°</span></div>
+        <div id="nowDesc">Loading weather…</div>
+        <div id="feels"></div>
+        <div id="nowMeta"></div>
+        <div id="place"></div>
+      </div>
+    </div>
+    <div class="bottom">
+      <div class="card"><div class="row" id="hourly"></div></div>
+      <div class="card" id="daily"></div>
+    </div>
+  </section>
+
+  <div id="saverInfo"><div id="saverTime"></div><div id="saverWx"></div></div>
+  <div id="dim"></div>
+  <button id="gear" aria-label="Settings">⚙︎</button>
+
+  <div id="settings">
+    <div class="panel">
+      <h2>Settings</h2>
+
+      <h3>Photos</h3>
+      <div id="photoStatus"></div>
+      <div class="btns">
+        <button class="btn" id="addPhotos">Add photos</button>
+        <button class="btn red" id="clearPhotos">Remove all</button>
+      </div>
+      <input type="file" id="file" accept="image/*" multiple>
+
+      <h3>Location</h3>
+      <label><input type="text" id="placeInput" placeholder="City, e.g. Mississauga"><button class="btn gray" id="placeBtn">Set</button></label>
+      <div id="placeStatus"></div>
+
+      <h3>Display</h3>
+      <label>Slideshow starts after
+        <select id="idle"><option value="30">30 sec</option><option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option><option value="0">Never</option></select></label>
+      <label>Change photo every
+        <select id="interval"><option value="8">8 sec</option><option value="15">15 sec</option><option value="30">30 sec</option><option value="60">1 min</option></select></label>
+      <label>Clock
+        <select id="clock24"><option value="0">12-hour</option><option value="1">24-hour</option></select></label>
+      <label>Temperature
+        <select id="units"><option value="c">°C</option><option value="f">°F</option></select></label>
+      <label>Dim at night (10 pm – 6 am)
+        <select id="nightDim"><option value="1">On</option><option value="0">Off</option></select></label>
+
+      <div class="btns" style="margin-top:18px"><button class="btn" id="closeSettings">Done</button></div>
+      <div class="hint">Tip: in iPad Settings, set Display &amp; Brightness › Auto-Lock to Never so the screen stays on. Press the Home button any time to leave.</div>
+    </div>
+  </div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ---------------- Settings ---------------- */
+  var DEFAULTS = { lat: 43.589, lon: -79.644, place: "Mississauga, Ontario", idle: 60, interval: 15,
+                   clock24: 0, units: "c", nightDim: 1 };
+  var S = Object.assign({}, DEFAULTS);
+  try { Object.assign(S, JSON.parse(localStorage.getItem("kitchenSettings") || "{}")); } catch (e) {}
+  function save() { try { localStorage.setItem("kitchenSettings", JSON.stringify(S)); } catch (e) {} }
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  /* ---------------- Clock ---------------- */
+  var DAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+  var MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+  function fmtTime(d, withAmPm) {
+    var h = d.getHours(), m = ("0" + d.getMinutes()).slice(-2);
+    if (+S.clock24) return ("0" + h).slice(-2) + ":" + m;
+    var ap = h < 12 ? "AM" : "PM"; h = h % 12 || 12;
+    return h + ":" + m + (withAmPm ? "<small>" + ap + "</small>" : "");
+  }
+  function tick() {
+    var d = new Date();
+    $("time").innerHTML = fmtTime(d, true);
+    $("saverTime").textContent = fmtTime(d, false);
+    $("date").textContent = DAYS[d.getDay()] + ", " + MONTHS[d.getMonth()] + " " + d.getDate();
+    var h = d.getHours();
+    document.body.classList.toggle("night", +S.nightDim === 1 && (h >= 22 || h < 6));
+  }
+  tick(); setInterval(tick, 1000);
+
+  /* ---------------- Weather (Open-Meteo, no key needed) ---------------- */
+  var WMO = {
+    0: ["Clear", "☀️", "🌙"], 1: ["Mostly clear", "🌤️", "🌙"], 2: ["Partly cloudy", "⛅", "☁️"], 3: ["Cloudy", "☁️", "☁️"],
+    45: ["Fog", "🌫️"], 48: ["Freezing fog", "🌫️"],
+    51: ["Light drizzle", "🌦️"], 53: ["Drizzle", "🌦️"], 55: ["Heavy drizzle", "🌧️"],
+    56: ["Freezing drizzle", "🌧️"], 57: ["Freezing drizzle", "🌧️"],
+    61: ["Light rain", "🌦️"], 63: ["Rain", "🌧️"], 65: ["Heavy rain", "🌧️"],
+    66: ["Freezing rain", "🌧️"], 67: ["Freezing rain", "🌧️"],
+    71: ["Light snow", "🌨️"], 73: ["Snow", "🌨️"], 75: ["Heavy snow", "❄️"], 77: ["Snow grains", "🌨️"],
+    80: ["Showers", "🌦️"], 81: ["Showers", "🌧️"], 82: ["Heavy showers", "⛈️"],
+    85: ["Snow showers", "🌨️"], 86: ["Snow showers", "❄️"],
+    95: ["Thunderstorm", "⛈️"], 96: ["Thunderstorm, hail", "⛈️"], 99: ["Thunderstorm, hail", "⛈️"]
+  };
+  function wx(code, isDay) {
+    var w = WMO[code] || ["—", "🌡️"];
+    return { desc: w[0], icon: (isDay === 0 && w[2]) ? w[2] : w[1] };
+  }
+  function deg(v) { return Math.round(v) + "°"; }
+
+  function loadWeather() {
+    var unit = S.units === "f" ? "&temperature_unit=fahrenheit&wind_speed_unit=mph" : "";
+    var url = "https://api.open-meteo.com/v1/forecast?latitude=" + S.lat + "&longitude=" + S.lon +
+      "&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,relative_humidity_2m" +
+      "&hourly=temperature_2m,weather_code,precipitation_probability,is_day" +
+      "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
+      "&timezone=auto&forecast_days=4" + unit;
+    fetch(url).then(function (r) { return r.json(); }).then(render).catch(function () {
+      $("nowMeta").textContent = "Weather unavailable, retrying soon";
+    });
+  }
+
+  function render(data) {
+    var c = data.current, now = wx(c.weather_code, c.is_day);
+    var windUnit = S.units === "f" ? " mph" : " km/h";
+    $("nowIcon").textContent = now.icon;
+    $("nowTemp").textContent = deg(c.temperature_2m);
+    $("nowDesc").textContent = now.desc;
+    $("feels").textContent = "Feels like " + deg(c.apparent_temperature);
+    $("nowMeta").textContent = "Wind " + Math.round(c.wind_speed_10m) + windUnit + "  ·  Humidity " + c.relative_humidity_2m + "%";
+    $("place").textContent = S.place;
+    $("saverWx").textContent = now.icon + " " + deg(c.temperature_2m) + " · feels " + deg(c.apparent_temperature);
+
+    // Next 6 hours, starting from the coming hour
+    var H = data.hourly, start = 0, nowISO = c.time.slice(0, 13);
+    for (var i = 0; i < H.time.length; i++) { if (H.time[i].slice(0, 13) > nowISO) { start = i; break; } }
+    var hh = "";
+    for (var j = start; j < start + 6 && j < H.time.length; j++) {
+      var hr = +H.time[j].slice(11, 13), w = wx(H.weather_code[j], H.is_day[j]);
+      var label = +S.clock24 ? ("0" + hr).slice(-2) + ":00" : ((hr % 12) || 12) + (hr < 12 ? " AM" : " PM");
+      var p = H.precipitation_probability[j];
+      hh += '<div class="h"><div class="t">' + label + '</div><div class="i">' + w.icon + '</div><div class="v">' +
+        deg(H.temperature_2m[j]) + '</div><div class="p">' + (p >= 20 ? "💧" + p + "%" : "") + '</div></div>';
+    }
+    $("hourly").innerHTML = hh;
+
+    // Today + next 3 days
+    var D = data.daily, dd = "";
+    for (var k = 0; k < D.time.length; k++) {
+      var parts = D.time[k].split("-"), day = new Date(+parts[0], +parts[1] - 1, +parts[2]);
+      var name = k === 0 ? "Today" : DAYS[day.getDay()].slice(0, 3);
+      var pk = D.precipitation_probability_max[k];
+      dd += '<div class="d"><span class="n">' + name + '</span><span class="i">' + wx(D.weather_code[k], 1).icon +
+        '</span><span class="p">' + (pk >= 20 ? pk + "%" : "") + '</span><span class="r">' + deg(D.temperature_2m_max[k]) +
+        ' <span>/ ' + deg(D.temperature_2m_min[k]) + '</span></span></div>';
+    }
+    $("daily").innerHTML = dd;
+  }
+  loadWeather(); setInterval(loadWeather, 15 * 60 * 1000);
+
+  /* ---------------- Photo storage (IndexedDB, on the iPad) ---------------- */
+  var dbp = new Promise(function (res, rej) {
+    var r = indexedDB.open("kitchen", 1);
+    r.onupgradeneeded = function () { r.result.createObjectStore("photos", { autoIncrement: true }); };
+    r.onsuccess = function () { res(r.result); };
+    r.onerror = function () { rej(r.error); };
+  });
+  function store(mode) { return dbp.then(function (db) { return db.transaction("photos", mode).objectStore("photos"); }); }
+  function req(r) { return new Promise(function (res, rej) { r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
+  function allKeys() { return store("readonly").then(function (s) { return req(s.getAllKeys()); }); }
+  function getPhoto(k) { return store("readonly").then(function (s) { return req(s.get(k)); }); }
+  function putPhoto(blob) { return store("readwrite").then(function (s) { return req(s.add(blob)); }); }
+  function clearPhotos() { return store("readwrite").then(function (s) { return req(s.clear()); }); }
+
+  // Shrink each photo to the iPad's screen size so hundreds fit comfortably
+  function shrink(file) {
+    return new Promise(function (res, rej) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var max = 2048, scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        var cv = document.createElement("canvas");
+        cv.width = Math.round(img.naturalWidth * scale); cv.height = Math.round(img.naturalHeight * scale);
+        cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+        URL.revokeObjectURL(url);
+        cv.toBlob(function (b) { b ? res(b) : rej(new Error("encode failed")); }, "image/jpeg", 0.85);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); rej(new Error("unreadable")); };
+      img.src = url;
+    });
+  }
+
+  /* ---------------- Slideshow ---------------- */
+  var keys = [], pos = 0, layer = 0, slideTimer = null, urls = [null, null];
+  function shuffle(a) { for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
+
+  function refreshKeys() {
+    return allKeys().then(function (k) {
+      keys = shuffle(k); pos = 0;
+      $("photoStatus").textContent = k.length ? k.length + " photo" + (k.length === 1 ? "" : "s") + " saved on this iPad" : "No photos yet";
+      $("fallback").style.display = k.length ? "none" : "";
+      return k.length;
+    });
+  }
+
+  function nextSlide() {
+    if (!keys.length) return;
+    if (pos >= keys.length) { shuffle(keys); pos = 0; }
+    getPhoto(keys[pos++]).then(function (blob) {
+      if (!blob) return;
+      var next = 1 - layer, el = $("s" + next), url = URL.createObjectURL(blob);
+      var pre = new Image();
+      pre.onload = function () {
+        el.querySelector(".bg").style.backgroundImage = 'url("' + url + '")';
+        var fg = el.querySelector(".fg");
+        fg.style.backgroundImage = 'url("' + url + '")';
+        fg.style.animation = "none"; void fg.offsetWidth; fg.style.animation = "";
+        el.classList.add("show");
+        $("s" + layer).classList.remove("show");
+        var old = urls[next]; urls[next] = url;
+        // free the previous image once its fade-out is done
+        setTimeout(function () { if (old) URL.revokeObjectURL(old); }, 2500);
+        layer = next;
+      };
+      pre.src = url;
+    });
+  }
+  function restartSlides() {
+    clearInterval(slideTimer);
+    nextSlide();
+    slideTimer = setInterval(nextSlide, S.interval * 1000);
+  }
+
+  /* ---------------- Idle → screensaver ---------------- */
+  var idleTimer = null;
+  function wake() {
+    document.body.classList.remove("saver");
+    clearTimeout(idleTimer);
+    if (+S.idle > 0) idleTimer = setTimeout(sleep, S.idle * 1000);
+  }
+  function sleep() {
+    if ($("settings").classList.contains("open")) return wake();
+    document.body.classList.add("saver");
+  }
+  document.addEventListener("touchstart", function (e) {
+    if (document.body.classList.contains("saver")) e.preventDefault(); // a tap only wakes it
+    wake();
+  }, { passive: false });
+  document.addEventListener("mousedown", wake);
+
+  /* ---------------- Settings panel ---------------- */
+  ["idle", "interval", "clock24", "units", "nightDim"].forEach(function (id) {
+    var el = $(id); el.value = String(S[id]);
+    el.addEventListener("change", function () {
+      S[id] = id === "units" ? el.value : +el.value; save();
+      if (id === "units" || id === "clock24") loadWeather();
+      if (id === "interval") restartSlides();
+      tick(); wake();
+    });
+  });
+  $("gear").addEventListener("click", function () { $("settings").classList.add("open"); $("placeInput").value = ""; $("placeStatus").textContent = "Current: " + S.place; });
+  $("closeSettings").addEventListener("click", function () { $("settings").classList.remove("open"); wake(); });
+
+  $("addPhotos").addEventListener("click", function () { $("file").click(); });
+  $("file").addEventListener("change", function () {
+    var files = Array.prototype.slice.call(this.files), done = 0, failed = 0, input = this;
+    if (!files.length) return;
+    var hadNone = !keys.length;
+    (function next() {
+      if (!files.length) {
+        input.value = "";
+        refreshKeys().then(function () {
+          $("photoStatus").textContent += failed ? " (" + failed + " couldn't be read)" : "";
+          if (hadNone) restartSlides();
+        });
+        return;
+      }
+      $("photoStatus").textContent = "Adding " + (done + failed + 1) + " of " + (done + failed + files.length) + "…";
+      shrink(files.shift()).then(putPhoto).then(function () { done++; }, function () { failed++; }).then(next);
+    })();
+  });
+  $("clearPhotos").addEventListener("click", function () {
+    if (!confirm("Remove all photos from this display?")) return;
+    clearPhotos().then(refreshKeys).then(function () { [0, 1].forEach(function (i) { $("s" + i).classList.remove("show"); }); });
+  });
+
+  $("placeBtn").addEventListener("click", function () {
+    var q = $("placeInput").value.trim(); if (!q) return;
+    $("placeStatus").textContent = "Searching…";
+    fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&name=" + encodeURIComponent(q))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var p = d.results && d.results[0];
+        if (!p) { $("placeStatus").textContent = "Couldn't find that place"; return; }
+        S.lat = p.latitude; S.lon = p.longitude; S.place = p.name + (p.admin1 ? ", " + p.admin1 : ""); save();
+        $("placeStatus").textContent = "Set to " + S.place; loadWeather();
+      })
+      .catch(function () { $("placeStatus").textContent = "No connection"; });
+  });
+
+  /* ---------------- Start ---------------- */
+  refreshKeys().then(restartSlides);
+  wake();
+  // Re-sync after the iPad wakes from sleep or the app is reopened
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { tick(); loadWeather(); wake(); } });
+
+  if ("serviceWorker" in navigator && location.protocol === "https:") {
+    navigator.serviceWorker.register("sw.js").catch(function () {});
+  }
+})();
+</script>
+</body>
+</html>
