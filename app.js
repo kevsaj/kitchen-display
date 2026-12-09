@@ -188,8 +188,11 @@
 
   /* ================= Garbage day ================= */
   function binChip() {
-    if (+S.binDay < 0 || !S.binRef) return null;
     var now = new Date(), today = dayStart(now), target = null, when = "";
+    // Prefer the official Peel calendar feed (includes holiday changes) when the backend provides it
+    var fromFeed = feedBins(now, today);
+    if (fromFeed !== undefined) return fromFeed;
+    if (+S.binDay < 0 || !S.binRef) return null;
     if (today.getDay() === +S.binDay && now.getHours() < 12) { target = today; when = "Today"; }
     else if (addDays(today, 1).getDay() === +S.binDay && now.getHours() >= 16) { target = addDays(today, 1); when = "Tonight"; }
     if (!target) return null;
@@ -203,6 +206,22 @@
     return { p: 2, cls: "info", e: "🗑️", t: when === "Tonight" ? "Tonight: put out " + list : "Pickup today: " + list };
   }
 
+  function niceList(items) { return items.length > 1 ? items.slice(0, -1).join(", ") + " & " + items[items.length - 1] : items[0]; }
+  function feedBins(now, today) {
+    if (!BINS || !BINS.length) return undefined;
+    var iso = function (d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); };
+    var pick = function (d) {
+      var seen = {};
+      return BINS.filter(function (b) { return b.date === iso(d); }).map(function (b) { return b.what; })
+        .filter(function (w) { return !seen[w] && (seen[w] = 1); });
+    };
+    var list = null, when = "";
+    if (now.getHours() < 12 && pick(today).length) { list = pick(today); when = "today"; }
+    else if (now.getHours() >= 16 && pick(addDays(today, 1)).length) { list = pick(addDays(today, 1)); when = "tonight"; }
+    if (!list) return null;
+    return { p: 2, cls: "info", e: "🗑️", t: when === "tonight" ? "Tonight: put out " + niceList(list) : "Pickup today: " + niceList(list) };
+  }
+
   /* ================= Birthdays & calendar events ================= */
   function birthdaysOn(d) {
     var key = mmdd(d), out = [];
@@ -212,7 +231,7 @@
     });
     return out;
   }
-  var EVENTS = lsGet("kdEvents", []), ITEMS = lsGet("kdItems", []);
+  var EVENTS = lsGet("kdEvents", []), ITEMS = lsGet("kdItems", []), BINS = lsGet("kdBins", []);
   function eventsOn(d) {
     return EVENTS.filter(function (e) {
       var s = new Date(e.start), en = new Date(e.end);
@@ -255,6 +274,7 @@
     return fetch(S.apiUrl.trim() + q).then(function (r) { return r.json(); }).then(function (d) {
       if (d.error) throw new Error(d.error);
       if (d.events) { EVENTS = d.events; lsSet("kdEvents", EVENTS); renderCalendar(); }
+      if (d.bins) { BINS = d.bins; lsSet("kdBins", BINS); }
       if (d.items) { ITEMS = d.items; lsSet("kdItems", ITEMS); renderGroceries(); }
       renderChips();
       return d;

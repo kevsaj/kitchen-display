@@ -9,7 +9,8 @@ This is a one-time setup, about 10 minutes, done on a computer. It uses a free G
 3. Delete what's in `Code.gs`, then paste in the contents of [`backend/Code.gs`](backend/Code.gs).
 4. At the top of the file, change `KEY` to a long random word, and save it somewhere (you'll need it on the iPad).
 5. Optional: to show a shared family calendar, add its Calendar ID to `CALENDARS`. You'll find it in Google Calendar › Settings › that calendar › *Integrate calendar*.
-6. Click **Save**. Choose the `test` function in the toolbar and click **Run**. Google will ask you to allow access to your Calendar and Sheets: allow it. (You may see "Google hasn't verified this app". It's your own script, so click *Advanced › Go to project*.)
+6. Optional, for exact garbage days including holiday changes: on peelregion.ca, open the **Collection calendar**, enter your address, tap **Get a calendar**, and copy the calendar-feed (iCal) link. Paste it into `BIN_CALENDAR_URL`. The iPad then uses Peel's own schedule in place of the one in Settings.
+7. Click **Save**. Choose the `test` function in the toolbar and click **Run**. Google will ask you to allow access to your Calendar and Sheets: allow it. (You may see "Google hasn't verified this app". It's your own script, so click *Advanced › Go to project*.)
 
 ## 2. Publish it as a web app
 

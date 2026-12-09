@@ -11,6 +11,10 @@ const KEY = 'change-me-to-something-long';
 //    (Google Calendar › Settings › the calendar › "Calendar ID").
 const CALENDARS = ['primary'];
 
+// 3) Optional: your Peel Region waste calendar link (peelregion.ca › Collection calendar ›
+//    enter your address › "Get a calendar" › copy the iCal / calendar-feed link). Leave '' to skip.
+const BIN_CALENDAR_URL = '';
+
 const DAYS_AHEAD = 14;
 const SHEET = 'Groceries';
 
@@ -24,7 +28,8 @@ function doGet(e) {
       case 'add': add(p.item); return json({ items: items() });
       case 'toggle': toggle(Number(p.row), p.item); return json({ items: items() });
       case 'clear': clearDone(); return json({ items: items() });
-      default: return json({ events: events(), items: items() });
+      case 'bins': return json({ bins: bins() });
+      default: return json({ events: events(), items: items(), bins: bins() });
     }
   } catch (err) {
     return json({ error: String(err) });
@@ -104,7 +109,34 @@ function events() {
   return out;
 }
 
+// Waste collection days from the Peel Region calendar feed (cached for 6 hours)
+function bins() {
+  if (!BIN_CALENDAR_URL) return null;
+  const cache = CacheService.getScriptCache(), hit = cache.get('bins');
+  if (hit) return JSON.parse(hit);
+  const text = UrlFetchApp.fetch(BIN_CALENDAR_URL.replace(/^webcal:/, 'https:')).getContentText();
+  const lines = text.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
+  const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd');
+  const out = [];
+  let ev = null;
+  lines.forEach(l => {
+    if (l === 'BEGIN:VEVENT') ev = {};
+    else if (l === 'END:VEVENT') {
+      if (ev && ev.date && ev.what && ev.date >= today) out.push(ev);
+      ev = null;
+    } else if (ev) {
+      const m = l.match(/^DTSTART[^:]*:(\d{8})/);
+      if (m) ev.date = m[1];
+      if (/^SUMMARY/.test(l)) ev.what = l.slice(l.indexOf(':') + 1).replace(/\\,/g, ',').trim();
+    }
+  });
+  const result = out.sort((a, b) => (a.date < b.date ? -1 : 1)).slice(0, 40)
+    .map(e => ({ date: e.date.slice(0, 4) + '-' + e.date.slice(4, 6) + '-' + e.date.slice(6, 8), what: e.what }));
+  cache.put('bins', JSON.stringify(result), 6 * 3600);
+  return result;
+}
+
 // Run this once from the editor to grant permissions and check it works.
 function test() {
-  Logger.log(JSON.stringify({ events: events().slice(0, 5), items: items() }, null, 2));
+  Logger.log(JSON.stringify({ events: events().slice(0, 5), items: items(), bins: bins() }, null, 2));
 }
