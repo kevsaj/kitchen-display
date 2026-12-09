@@ -1,5 +1,5 @@
 // Caches the app shell so the display still opens if Wi-Fi drops.
-const CACHE = "kitchen-v2";
+const CACHE = "kitchen-v3";
 const FILES = ["./", "index.html", "manifest.webmanifest", "icon-180.png", "icon-512.png"];
 
 self.addEventListener("install", e => {

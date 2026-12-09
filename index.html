@@ -27,6 +27,7 @@
   #fallback { position: absolute; inset: 0; background: radial-gradient(circle at 30% 20%, #2b4a6f, #0b1320 70%); }
 
   /* ---------- Active (clock + weather) ---------- */
+  #active, #saverInfo { text-shadow: 0 1px 8px rgba(0,0,0,.45); }
   #active { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between;
     padding: max(28px, env(safe-area-inset-top)) 40px 32px;
     background: linear-gradient(180deg, rgba(0,0,0,.55), rgba(0,0,0,.35) 40%, rgba(0,0,0,.7));
@@ -67,6 +68,8 @@
   }
 
   /* ---------- Screensaver overlay ---------- */
+  #fx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #flash { position: absolute; inset: 0; background: #dfe8ff; opacity: 0; pointer-events: none; }
   #saverInfo { position: absolute; left: 32px; bottom: 26px; opacity: 0; transition: opacity 1s;
     text-shadow: 0 2px 12px rgba(0,0,0,.7); pointer-events: none; }
   body.saver #saverInfo { opacity: 1; }
@@ -124,6 +127,8 @@
     </div>
   </section>
 
+  <canvas id="fx"></canvas>
+  <div id="flash"></div>
   <div id="saverInfo"><div id="saverTime"></div><div id="saverWx"></div></div>
   <div id="dim"></div>
   <button id="gear" aria-label="Settings">⚙︎</button>
@@ -153,6 +158,8 @@
         <select id="clock24"><option value="0">12-hour</option><option value="1">24-hour</option></select></label>
       <label>Temperature
         <select id="units"><option value="c">°C</option><option value="f">°F</option></select></label>
+      <label>Snow &amp; rain animation
+        <select id="anim"><option value="1">On</option><option value="0">Off</option></select></label>
       <label>Dim at night (10 pm – 6 am)
         <select id="nightDim"><option value="1">On</option><option value="0">Off</option></select></label>
 
@@ -167,7 +174,7 @@
 
   /* ---------------- Settings ---------------- */
   var DEFAULTS = { lat: 43.589, lon: -79.644, place: "Mississauga, Ontario", idle: 60, interval: 15,
-                   clock24: 0, units: "c", nightDim: 1 };
+                   clock24: 0, units: "c", nightDim: 1, anim: 1 };
   var S = Object.assign({}, DEFAULTS);
   try { Object.assign(S, JSON.parse(localStorage.getItem("kitchenSettings") || "{}")); } catch (e) {}
   function save() { try { localStorage.setItem("kitchenSettings", JSON.stringify(S)); } catch (e) {} }
@@ -234,6 +241,7 @@
     $("nowMeta").textContent = "Wind " + Math.round(c.wind_speed_10m) + windUnit + "  ·  Humidity " + c.relative_humidity_2m + "%";
     $("place").textContent = S.place;
     $("saverWx").textContent = now.icon + " " + deg(c.temperature_2m) + " · feels " + deg(c.apparent_temperature);
+    FX.set(c.weather_code);
 
     // Next 6 hours, starting from the coming hour
     var H = data.hourly, start = 0, nowISO = c.time.slice(0, 13);
@@ -261,6 +269,89 @@
     $("daily").innerHTML = dd;
   }
   loadWeather(); setInterval(loadWeather, 15 * 60 * 1000);
+
+  /* ---------------- Weather animation (snow / rain / storm) ---------------- */
+  var FX = (function () {
+    var cv = $("fx"), ctx = cv.getContext("2d"), flash = $("flash");
+    var W = 0, H = 0, parts = [], kind = null, running = false, last = 0, nextFlash = 0;
+    var force = new URLSearchParams(location.search).get("fx"); // ?fx=snow|rain|drizzle|storm to preview
+
+    function kindFor(code) {
+      if ([71, 73, 75, 77, 85, 86].indexOf(code) >= 0) return code === 75 || code === 86 ? "heavysnow" : "snow";
+      if ([95, 96, 99].indexOf(code) >= 0) return "storm";
+      if ([65, 67, 82].indexOf(code) >= 0) return "heavyrain";
+      if ([61, 63, 66, 80, 81].indexOf(code) >= 0) return "rain";
+      if ([51, 53, 55, 56, 57].indexOf(code) >= 0) return "drizzle";
+      return null;
+    }
+    var COUNT = { snow: 90, heavysnow: 170, drizzle: 70, rain: 130, heavyrain: 200, storm: 180 };
+
+    function resize() {
+      W = cv.width = window.innerWidth; H = cv.height = window.innerHeight; // 1x pixels keeps the old iPad smooth
+    }
+    function make(top) {
+      var snowy = kind.indexOf("snow") >= 0, z = Math.random();
+      return snowy
+        ? { x: Math.random() * W, y: top ? -10 : Math.random() * H, r: 1.5 + z * 3.5, vy: 25 + z * 55,
+            sway: Math.random() * 6.28, a: .45 + z * .5 }
+        : { x: Math.random() * (W + 200) - 100, y: top ? -40 : Math.random() * H, len: 12 + z * 22,
+            vy: (kind === "drizzle" ? 380 : 700) + z * 500, a: .18 + z * .35 };
+    }
+    function build() {
+      parts = [];
+      if (!kind) return;
+      for (var i = 0; i < COUNT[kind]; i++) parts.push(make(false));
+    }
+    function frame(t) {
+      if (!running) return;
+      var dt = Math.min(.05, (t - last) / 1000 || 0); last = t;
+      ctx.clearRect(0, 0, W, H);
+      var dimFx = document.body.classList.contains("saver") ? 1 : .6; // softer behind the text
+      var snowy = kind.indexOf("snow") >= 0, wind = kind === "storm" || kind === "heavyrain" ? .28 : .15;
+      if (snowy) {
+        ctx.fillStyle = "#fff";
+        for (var i = 0; i < parts.length; i++) {
+          var p = parts[i];
+          p.y += p.vy * dt; p.sway += dt * .9; p.x += Math.sin(p.sway) * 18 * dt;
+          if (p.y > H + 10) parts[i] = make(true);
+          ctx.globalAlpha = p.a * dimFx; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.283); ctx.fill();
+        }
+      } else {
+        ctx.strokeStyle = "#cfe3ff"; ctx.lineWidth = kind === "drizzle" ? 1 : 1.4; ctx.lineCap = "round";
+        for (var j = 0; j < parts.length; j++) {
+          var q = parts[j];
+          q.y += q.vy * dt; q.x += q.vy * wind * dt;
+          if (q.y > H + 40) parts[j] = make(true);
+          ctx.globalAlpha = q.a * dimFx; ctx.beginPath(); ctx.moveTo(q.x, q.y);
+          ctx.lineTo(q.x - q.len * wind, q.y - q.len); ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+      if (kind === "storm" && t > nextFlash) {
+        nextFlash = t + 6000 + Math.random() * 12000;
+        flash.style.transition = "none"; flash.style.opacity = ".55";
+        setTimeout(function () { flash.style.transition = "opacity .9s"; flash.style.opacity = "0"; }, 90);
+      }
+      requestAnimationFrame(frame);
+    }
+    function start() {
+      var on = kind && +S.anim === 1 && !document.hidden;
+      if (on && !running) { running = true; last = performance.now(); requestAnimationFrame(frame); }
+      if (!on) { running = false; ctx.clearRect(0, 0, W, H); }
+    }
+    window.addEventListener("resize", function () { resize(); build(); });
+    document.addEventListener("visibilitychange", start);
+    resize();
+    return {
+      set: function (code) {
+        var k = force || kindFor(code);
+        if (k !== kind) { kind = k; build(); }
+        start();
+      },
+      refresh: start
+    };
+  })();
+  if (new URLSearchParams(location.search).get("fx")) FX.set(-1);
 
   /* ---------------- Photo storage (IndexedDB, on the iPad) ---------------- */
   var dbp = new Promise(function (res, rej) {
@@ -352,12 +443,13 @@
   document.addEventListener("mousedown", wake);
 
   /* ---------------- Settings panel ---------------- */
-  ["idle", "interval", "clock24", "units", "nightDim"].forEach(function (id) {
+  ["idle", "interval", "clock24", "units", "nightDim", "anim"].forEach(function (id) {
     var el = $(id); el.value = String(S[id]);
     el.addEventListener("change", function () {
       S[id] = id === "units" ? el.value : +el.value; save();
       if (id === "units" || id === "clock24") loadWeather();
       if (id === "interval") restartSlides();
+      if (id === "anim") FX.refresh();
       tick(); wake();
     });
   });
