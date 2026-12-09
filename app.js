@@ -11,7 +11,7 @@
   /* ================= Settings ================= */
   var DEFAULTS = {
     lat: 43.589, lon: -79.644, place: "Mississauga, Ontario",
-    idle: 60, interval: 15, clock24: 0, units: "c", anim: 1, showVerse: 1, showFeast: 1,
+    idle: 60, interval: 15, infoEvery: 1, clock24: 0, units: "c", anim: 1, showVerse: 1, showFeast: 1,
     nightMode: "clock", nightStart: 22, nightEnd: 6,
     binDay: -1, binRef: "", binGarbage: 2, binRecycle: "1", binGreen: 1,
     birthdays: "", apiUrl: "", apiKey: ""
@@ -501,7 +501,17 @@
       pre.src = url;
     });
   }
-  function restartSlides() { clearInterval(slideTimer); nextSlide(); slideTimer = setInterval(nextSlide, S.interval * 1000); }
+  // While idle, alternate photos with the clock & weather screen
+  var idleMode = false, step = 0;
+  function slideStep() {
+    if (idleMode && +S.infoEvery > 0 && keys.length && !body.classList.contains("nightclock")) {
+      step++;
+      if (step % (+S.infoEvery + 1) === 0) { body.classList.remove("saver"); return; } // info turn
+      body.classList.add("saver");
+    }
+    nextSlide();
+  }
+  function restartSlides() { clearInterval(slideTimer); nextSlide(); slideTimer = setInterval(slideStep, S.interval * 1000); }
   $("addPhotos").addEventListener("click", function () { $("file").click(); });
   $("file").addEventListener("change", function () {
     var files = Array.prototype.slice.call(this.files), done = 0, failed = 0, input = this, total = files.length, hadNone = !keys.length;
@@ -541,6 +551,7 @@
 
   var idleTimer = null;
   function wake() {
+    idleMode = false;
     body.classList.remove("saver");
     clearTimeout(idleTimer);
     if (+S.idle > 0) idleTimer = setTimeout(sleep, S.idle * 1000);
@@ -548,6 +559,7 @@
   function sleep() {
     if ($("settings").classList.contains("open") || $("alarm").classList.contains("open") || document.activeElement === $("gInput")) return wake();
     closePanels();
+    idleMode = true; step = 0;
     body.classList.add("saver");
   }
   document.addEventListener("touchstart", function (e) {
@@ -558,7 +570,7 @@
   document.addEventListener("mousedown", wake);
 
   /* ================= Settings bindings ================= */
-  ["idle", "interval", "clock24", "units", "anim", "showVerse", "showFeast", "nightMode", "nightStart", "nightEnd",
+  ["idle", "interval", "infoEvery", "clock24", "units", "anim", "showVerse", "showFeast", "nightMode", "nightStart", "nightEnd",
    "binDay", "binRef", "binGarbage", "binRecycle", "binGreen", "birthdays", "apiUrl", "apiKey"].forEach(function (id) {
     var el = $(id); el.value = String(S[id]);
     var ev = el.tagName === "SELECT" || el.type === "date" ? "change" : "input";
@@ -566,7 +578,7 @@
       var v = el.value;
       S[id] = (typeof DEFAULTS[id] === "number") ? +v : v; save();
       if (id === "units" || id === "clock24") loadWeather();
-      if (id === "interval") restartSlides();
+      if (id === "interval" || id === "infoEvery") restartSlides();
       if (id === "anim") FX.refresh();
       if (id === "showVerse" || id === "showFeast") renderDaily();
       tick(); renderChips(); renderCalendar(); renderGroceries();
