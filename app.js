@@ -19,6 +19,12 @@
   var S = Object.assign({}, DEFAULTS, lsGet("kitchenSettings", {}));
   if (S.nightDim === 0 && !lsGet("kdMigrated", 0)) { S.nightMode = "off"; lsSet("kdMigrated", 1); }
   function save() { lsSet("kitchenSettings", S); }
+  // Peel Region (Mississauga) schedule: Thursday pickup; garbage and recycling alternate weeks; organics weekly.
+  // Applied once, only if no garbage schedule has been set yet.
+  if (!lsGet("kdBinPreset1", 0)) {
+    if (+S.binDay < 0 && !S.binRef) { S.binDay = 4; S.binRef = "2026-12-10"; S.binGarbage = 2; S.binRecycle = "alt"; S.binGreen = 1; save(); }
+    lsSet("kdBinPreset1", 1);
+  }
 
   /* ================= Date helpers ================= */
   var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -191,7 +197,7 @@
     var items = [];
     if (+S.binGarbage === 1 || even) items.push("Garbage");
     if (S.binRecycle === "1" || (S.binRecycle === "same" && even) || (S.binRecycle === "alt" && !even)) items.push("Recycling");
-    if (+S.binGreen === 1) items.push("Green bin");
+    if (+S.binGreen === 1) items.push("Organics");
     if (!items.length) return null;
     var list = items.length > 1 ? items.slice(0, -1).join(", ") + " & " + items[items.length - 1] : items[0];
     return { p: 2, cls: "info", e: "🗑️", t: when === "Tonight" ? "Tonight: put out " + list : "Pickup today: " + list };
