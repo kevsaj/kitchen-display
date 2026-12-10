@@ -460,16 +460,20 @@
   function getPhoto(k) { return store("readonly").then(function (s) { return req(s.get(k)); }); }
   function putPhoto(b) { return store("readwrite").then(function (s) { return req(s.add(b)); }); }
   function clearPhotos() { return store("readwrite").then(function (s) { return req(s.clear()); }); }
+  // One reused canvas: iPad Safari has a small total canvas-memory budget, and making a new
+  // canvas per photo exhausts it after a few photos, which made big batches fail.
+  var workCanvas = document.createElement("canvas");
   function shrink(file) {
     return new Promise(function (res, rej) {
       var url = URL.createObjectURL(file), img = new Image();
+      function cleanup() { URL.revokeObjectURL(url); img.onload = img.onerror = null; img.src = ""; workCanvas.width = workCanvas.height = 0; }
       img.onload = function () {
-        var sc = Math.min(1, 2048 / Math.max(img.naturalWidth, img.naturalHeight)), cv = document.createElement("canvas");
+        var sc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight)), cv = workCanvas;
         cv.width = Math.round(img.naturalWidth * sc); cv.height = Math.round(img.naturalHeight * sc);
-        cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height); URL.revokeObjectURL(url);
-        cv.toBlob(function (b) { b ? res(b) : rej(new Error("encode failed")); }, "image/jpeg", 0.85);
+        cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+        cv.toBlob(function (b) { cleanup(); b ? res(b) : rej(new Error("encode failed")); }, "image/jpeg", 0.82);
       };
-      img.onerror = function () { URL.revokeObjectURL(url); rej(new Error("unreadable")); };
+      img.onerror = function () { cleanup(); rej(new Error("unreadable")); };
       img.src = url;
     });
   }
@@ -517,19 +521,30 @@
   }
   function restartSlides() { clearInterval(slideTimer); nextSlide(); slideTimer = setInterval(slideStep, S.interval * 1000); }
   $("addPhotos").addEventListener("click", function () { $("file").click(); });
+  // Photos queue: you can pick more while earlier ones are still being added
+  var queue = [], qDone = 0, qFailed = 0, qTotal = 0, busy = false, hadNoPhotos = false;
   $("file").addEventListener("change", function () {
-    var files = Array.prototype.slice.call(this.files), done = 0, failed = 0, input = this, total = files.length, hadNone = !keys.length;
-    if (!total) return;
-    (function next() {
-      if (!files.length) {
-        input.value = "";
-        refreshKeys().then(function () { if (failed) $("photoStatus").textContent += " (" + failed + " couldn't be read)"; if (hadNone) restartSlides(); });
-        return;
-      }
-      $("photoStatus").textContent = "Adding " + (done + failed + 1) + " of " + total + "…";
-      shrink(files.shift()).then(putPhoto).then(function () { done++; }, function () { failed++; }).then(next);
-    })();
+    var picked = Array.prototype.slice.call(this.files);
+    this.value = "";
+    if (!picked.length) return;
+    if (!busy) { qDone = qFailed = qTotal = 0; hadNoPhotos = !keys.length; }
+    queue = queue.concat(picked); qTotal += picked.length;
+    if (!busy) processQueue();
   });
+  function processQueue() {
+    if (!queue.length) {
+      busy = false;
+      refreshKeys().then(function () {
+        $("photoStatus").textContent = "Added " + qDone + " photo" + (qDone === 1 ? "" : "s") + (qFailed ? " (" + qFailed + " couldn't be read)" : "") + " · " + keys.length + " total";
+        if (hadNoPhotos) restartSlides();
+      });
+      return;
+    }
+    busy = true;
+    $("photoStatus").textContent = "Adding " + (qDone + qFailed + 1) + " of " + qTotal + "… keep this screen open";
+    shrink(queue.shift()).then(putPhoto).then(function () { qDone++; }, function () { qFailed++; })
+      .then(function () { setTimeout(processQueue, 20); }); // brief pause lets the iPad free memory
+  }
   $("clearPhotos").addEventListener("click", function () {
     if (!confirm("Remove all photos from this display?")) return;
     clearPhotos().then(refreshKeys).then(function () { $("s0").classList.remove("show"); $("s1").classList.remove("show"); });
