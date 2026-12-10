@@ -315,12 +315,17 @@
       <textarea id="birthdays" placeholder="One per line, month-day then name:&#10;03-14 Grandma&#10;06-02 Anniversary"></textarea>
       <div class="hint">These stay on this iPad only.</div>
 
-      <h3>Calendar &amp; groceries (Google)</h3>
+      <h3>Google connection: calendar, groceries, photos &amp; backup</h3>
       <label>Script URL <input type="text" id="apiUrl" placeholder="https://script.google.com/macros/s/…/exec" autocapitalize="off" autocorrect="off"></label>
       <label>Key <input type="text" id="apiKey" placeholder="the KEY from Code.gs" autocapitalize="off" autocorrect="off"></label>
       <div class="btns"><button class="btn gray" id="apiTest">Test connection</button></div>
       <div class="status" id="apiStatus"></div>
-      <div class="hint">Set up once from a computer, see SETUP.md in the GitHub repo. Saved on this iPad only.</div>
+      <div class="hint">Set up once from a computer, see SETUP.md in the GitHub repo.</div>
+      <div class="btns" style="margin-top:12px"><button class="btn gray" id="syncNow">Sync photos from Drive now</button></div>
+      <div class="status" id="syncStatus"></div>
+      <div class="btns"><button class="btn gray" id="restoreBtn">Restore settings from backup</button></div>
+      <div class="status" id="backupStatus"></div>
+      <div class="hint">Settings back up automatically whenever you change them. Photos from the Drive folder sync every 6 hours.</div>
 
       <div class="hint" style="margin-top:22px">Tip: iPad Settings › Display &amp; Brightness › Auto-Lock › Never keeps the screen on. Press the Home button any time to leave.</div>
     </div>

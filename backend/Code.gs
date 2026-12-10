@@ -15,6 +15,11 @@ const CALENDARS = ['primary'];
 //    enter your address › "Get a calendar" › copy the iCal / calendar-feed link). Leave '' to skip.
 const BIN_CALENDAR_URL = '';
 
+// 4) Optional: a Google Drive folder of photos for the slideshow. Open the folder in Drive and copy
+//    the ID from the address bar (drive.google.com/drive/folders/THIS_PART). Anyone you share the
+//    folder with can add photos from their phone, and the iPad picks them up automatically.
+const PHOTO_FOLDER_ID = '';
+
 const DAYS_AHEAD = 14;
 const SHEET = 'Groceries';
 
@@ -29,11 +34,26 @@ function doGet(e) {
       case 'toggle': toggle(Number(p.row), p.item); return json({ items: items() });
       case 'clear': clearDone(); return json({ items: items() });
       case 'bins': return json({ bins: bins() });
+      case 'photos': return json({ photos: listPhotos() });
+      case 'photo': return json({ photo: getPhoto(p.id) });
+      case 'loadSettings': return json({ settings: JSON.parse(PropertiesService.getScriptProperties().getProperty('settings') || 'null') });
       default: return json({ events: events(), items: items(), bins: bins() });
     }
   } catch (err) {
     return json({ error: String(err) });
   }
+}
+
+// Settings backup from the iPad (sent as a POST so longer settings fit)
+function doPost(e) {
+  let body = {};
+  try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (err) { return json({ error: 'bad request' }); }
+  if (body.key !== KEY) return json({ error: 'bad key' });
+  if (body.action === 'saveSettings' && body.settings) {
+    PropertiesService.getScriptProperties().setProperty('settings', JSON.stringify(body.settings).slice(0, 8500));
+    return json({ ok: true, saved: new Date().toISOString() });
+  }
+  return json({ error: 'unknown action' });
 }
 
 function json(o) {
@@ -136,7 +156,53 @@ function bins() {
   return result;
 }
 
+// ---- Photos from a Drive folder ----
+function listPhotos() {
+  if (!PHOTO_FOLDER_ID) return null;
+  const it = DriveApp.getFolderById(PHOTO_FOLDER_ID).getFiles(), out = [];
+  while (it.hasNext() && out.length < 2000) {
+    const f = it.next();
+    if (/^image\//.test(f.getMimeType())) out.push({ id: f.getId(), name: f.getName() });
+  }
+  return out;
+}
+
+// Returns one photo, resized to 1600 px by Drive, with its date and location when Drive knows them
+function getPhoto(id) {
+  const file = DriveApp.getFileById(id);
+  if (PHOTO_FOLDER_ID && !inFolder(file)) throw new Error('not in photo folder');
+  const token = ScriptApp.getOAuthToken();
+  let meta = {};
+  try {
+    meta = JSON.parse(UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + id +
+      '?fields=thumbnailLink,imageMediaMetadata(time,location)', { headers: { Authorization: 'Bearer ' + token } }).getContentText());
+  } catch (err) {}
+  let blob = null;
+  if (meta.thumbnailLink) {
+    try {
+      const r = UrlFetchApp.fetch(meta.thumbnailLink.replace(/=s\d+$/, '=s1600'), { headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
+      if (r.getResponseCode() === 200) blob = r.getBlob();
+    } catch (err) {}
+  }
+  if (!blob) blob = file.getBlob();                 // fall back to the original file
+  const im = meta.imageMediaMetadata || {};
+  return {
+    id: id,
+    type: blob.getContentType() || 'image/jpeg',
+    data: Utilities.base64Encode(blob.getBytes()),
+    taken: im.time ? im.time.slice(0, 7).replace(':', '-') : '',
+    lat: im.location ? im.location.latitude : null,
+    lon: im.location ? im.location.longitude : null
+  };
+}
+
+function inFolder(file) {
+  const parents = file.getParents();
+  while (parents.hasNext()) if (parents.next().getId() === PHOTO_FOLDER_ID) return true;
+  return false;
+}
+
 // Run this once from the editor to grant permissions and check it works.
 function test() {
-  Logger.log(JSON.stringify({ events: events().slice(0, 5), items: items(), bins: bins() }, null, 2));
+  Logger.log(JSON.stringify({ events: events().slice(0, 5), items: items(), bins: bins(), photos: (listPhotos() || []).length }, null, 2));
 }

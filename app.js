@@ -569,7 +569,8 @@
     if (rec.taken) { var y = +rec.taken.slice(0, 4), m = +rec.taken.slice(5, 7); if (y > 1990) parts.push(MONTHS[m - 1] + " " + y); }
     return parts.join("  ·  ");
   }
-  function clearPhotos() { return store("readwrite").then(function (s) { return req(s.clear()); }); }
+  function clearPhotos() { DRIVE = {}; lsSet("kdDrive", DRIVE); return store("readwrite").then(function (s) { return req(s.clear()); }); }
+  function deletePhoto(k) { return store("readwrite").then(function (s) { return req(s.delete(k)); }); }
   // One reused canvas: iPad Safari has a small total canvas-memory budget, and making a new
   // canvas per photo exhausts it after a few photos, which made big batches fail.
   var workCanvas = document.createElement("canvas");
@@ -670,6 +671,80 @@
     clearPhotos().then(refreshKeys).then(function () { $("s0").classList.remove("show"); $("s1").classList.remove("show"); });
   });
 
+  /* ================= Photos from a Google Drive folder ================= */
+  var DRIVE = lsGet("kdDrive", {}), syncing = false;
+  function b64ToBlob(b64, type) {
+    var bin = atob(b64), n = bin.length, arr = new Uint8Array(n);
+    for (var i = 0; i < n; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: type || "image/jpeg" });
+  }
+  function syncStatus(t) { $("syncStatus").textContent = t; }
+  function driveSync(manual) {
+    if (syncing || !S.apiUrl || !S.apiKey) { if (manual && !S.apiUrl) syncStatus("Add the script URL and key first"); return; }
+    syncing = true;
+    if (manual) syncStatus("Checking the Drive folder…");
+    var hadNone = !keys.length, added = 0, failed = 0, removed = 0;
+    api("photos").then(function (d) {
+      if (!d.photos) { syncStatus("No photo folder set in the Google script (PHOTO_FOLDER_ID)"); syncing = false; return; }
+      var ids = {}; d.photos.forEach(function (p) { ids[p.id] = 1; });
+      var chain = Promise.resolve();
+      Object.keys(DRIVE).forEach(function (id) {               // removed from Drive → remove here too
+        if (!ids[id]) chain = chain.then(function () { return deletePhoto(DRIVE[id]); }).then(function () { delete DRIVE[id]; removed++; });
+      });
+      var missing = d.photos.filter(function (p) { return !DRIVE[p.id]; }), total = missing.length;
+      function next() {
+        if (!missing.length) return;
+        var p = missing.shift();
+        syncStatus("Downloading " + (added + failed + 1) + " of " + total + " from Drive…");
+        var meta;
+        return api("photo", "&id=" + encodeURIComponent(p.id))
+          .then(function (r) { meta = r.photo; return shrink(b64ToBlob(meta.data, meta.type)); })
+          .then(function (blob) { return putPhoto({ blob: blob, taken: meta.taken || "", lat: meta.lat, lon: meta.lon, place: "", driveId: p.id }); })
+          .then(function (key) {
+            DRIVE[p.id] = key; lsSet("kdDrive", DRIVE); added++;
+            if (meta.lat != null) return placeName(meta.lat, meta.lon).then(function (pl) {
+              if (pl) return getPhoto(key).then(function (rec) { rec.place = pl; return updatePhoto(key, rec); });
+            });
+          }, function () { failed++; })
+          .then(function () { return new Promise(function (r) { setTimeout(r, 50); }); })
+          .then(next);
+      }
+      return chain.then(function () { lsSet("kdDrive", DRIVE); return next(); }).then(function () {
+        syncing = false; lsSet("kdSyncAt", Date.now());
+        return refreshKeys().then(function () {
+          syncStatus("Drive photos up to date · " + (added ? added + " added" : "nothing new") + (removed ? ", " + removed + " removed" : "") + (failed ? ", " + failed + " couldn't be read" : ""));
+          if (hadNone && keys.length) restartSlides();
+        });
+      });
+    }).catch(function (e) { syncing = false; syncStatus("Photo sync failed: " + e.message); });
+  }
+  $("syncNow").addEventListener("click", function () { driveSync(true); });
+
+  /* ================= Settings backup (to the Google script) ================= */
+  var backupTimer = null;
+  function showBackup() {
+    var t = lsGet("kdBackupAt", 0);
+    $("backupStatus").textContent = t ? "Settings backed up " + dayLabel(dayStart(new Date(t))).toLowerCase() + " at " + fmtTime(new Date(t), "plain") : "";
+  }
+  function scheduleBackup() { if (!S.apiUrl || !S.apiKey) return; clearTimeout(backupTimer); backupTimer = setTimeout(backupNow, 8000); }
+  function backupNow() {
+    var copy = Object.assign({}, S); delete copy.apiUrl; delete copy.apiKey;
+    return fetch(S.apiUrl.trim(), { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ key: S.apiKey, action: "saveSettings", settings: copy }) })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (d.ok) { lsSet("kdBackupAt", Date.now()); showBackup(); } })
+      .catch(function () {});
+  }
+  $("restoreBtn").addEventListener("click", function () {
+    $("backupStatus").textContent = "Looking for a backup…";
+    api("loadSettings").then(function (d) {
+      if (!d.settings) { $("backupStatus").textContent = "No backup found yet"; return; }
+      if (!confirm("Replace the settings on this iPad with the backup?")) { showBackup(); return; }
+      Object.keys(d.settings).forEach(function (k) { if (k !== "apiUrl" && k !== "apiKey" && k in DEFAULTS) S[k] = d.settings[k]; });
+      save(); location.reload();
+    }).catch(function (e) { $("backupStatus").textContent = "Couldn't reach the backup: " + e.message; });
+  });
+
   /* ================= Panels & idle ================= */
   var panels = ["timers", "groceries", "calendar", "settings"];
   function openPanel(id) {
@@ -722,12 +797,14 @@
       if (id === "showVerse" || id === "showFeast" || id === "liturgy" || id === "birthdays") renderDaily();
       if (id === "captions") $("caption").classList.toggle("on", !!$("caption").textContent && +S.captions === 1);
       tick(); renderChips(); renderCalendar(); renderGroceries();
+      if (id !== "apiUrl" && id !== "apiKey") scheduleBackup();
     });
   });
   $("apiTest").addEventListener("click", function () {
     $("apiStatus").textContent = "Connecting…";
     api("all").then(function (d) {
       $("apiStatus").textContent = "Connected ✓  " + (d.events ? d.events.length : 0) + " events, " + (d.items ? d.items.length : 0) + " grocery items";
+      if (!lsGet("kdBackupAt", 0)) backupNow();
     }).catch(function (e) { $("apiStatus").textContent = "Couldn't connect: " + e.message; });
   });
   $("placeBtn").addEventListener("click", function () {
@@ -739,7 +816,7 @@
         var p = d.results && d.results[0];
         if (!p) { $("placeStatus").textContent = "Couldn't find that place"; return; }
         S.lat = p.latitude; S.lon = p.longitude; S.place = p.name + (p.admin1 ? ", " + p.admin1 : ""); save();
-        $("placeStatus").textContent = "Set to " + S.place; loadWeather();
+        $("placeStatus").textContent = "Set to " + S.place; loadWeather(); scheduleBackup();
       })
       .catch(function () { $("placeStatus").textContent = "No connection"; });
   });
@@ -750,6 +827,9 @@
   renderCalendar(); renderGroceries(); renderChips();
   syncAll(); setInterval(syncAll, 5 * 60 * 1000);
   refreshKeys().then(restartSlides);
+  showBackup();
+  setTimeout(function () { if (Date.now() - lsGet("kdSyncAt", 0) > 30 * 60 * 1000) driveSync(false); }, 20000);
+  setInterval(function () { driveSync(false); }, 6 * 3600 * 1000);
   wake();
   document.addEventListener("visibilitychange", function () { if (!document.hidden) { tick(); loadWeather(); syncAll(); wake(); } });
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(function () {});
